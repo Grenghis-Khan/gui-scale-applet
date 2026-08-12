@@ -21,7 +21,7 @@ install: build
     flatpak-builder --user --install --force-clean {{ build-dir }} {{ manifest }}
 
 # Build and install the flatpak from local source for the current user
-install-local:
+install-local: install-deps
     flatpak-builder --user --install --force-clean {{ build-dir }} {{ local-manifest }}
 
 # Uninstall the flatpak

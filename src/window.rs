@@ -18,14 +18,14 @@ use cosmic::{
     cosmic_config::Config,
     dialog::file_chooser::{self, FileFilter},
     iced::{
-        self, Alignment, Length, Limits, Subscription,
+        self, Alignment, Length, Limits, Padding, Subscription,
         core::window,
         platform_specific::shell::commands::popup::{destroy_popup, get_popup},
         widget::{column, row},
         window::Id,
     },
     task,
-    widget::{button, dropdown, icon, scrollable, settings, text, text_input, toggler},
+    widget::{button, container, dropdown, icon, scrollable, settings, text, text_input, toggler},
 };
 use std::{fmt::Debug, time::Duration};
 use url::Url;
@@ -307,7 +307,11 @@ impl cosmic::Application for Window {
                             .accounts
                             .iter()
                             .map(|acct| {
-                                if acct.tailnet.is_empty() {
+                                // Only qualify with the tailnet when it adds
+                                // something: for a personal tailnet it equals
+                                // the account name, which rendered as
+                                // "someone@example.com (someone@example.com)".
+                                if acct.tailnet.is_empty() || acct.tailnet == acct.name {
                                     acct.name.clone()
                                 } else {
                                     format!("{} ({})", acct.name, acct.tailnet)
@@ -776,11 +780,17 @@ impl cosmic::Application for Window {
             Tab::Settings => self.view_settings_tab(),
         };
 
-        let body = column![
-            tab_bar,
-            scrollable(padded_control(content).width(Length::Fill))
-        ]
-        .spacing(space.space_xxs);
+        // `padded_control` pads [space_xxs, space_m], which leaves the bottom
+        // edge visibly tighter than the sides. Pad the sides and bottom
+        // equally, keeping only the top tight against the tab bar.
+        let content = container(content).width(Length::Fill).padding(Padding {
+            top: f32::from(space.space_xxs),
+            right: f32::from(space.space_m),
+            bottom: f32::from(space.space_m),
+            left: f32::from(space.space_m),
+        });
+
+        let body = column![tab_bar, scrollable(content)].spacing(space.space_xxs);
 
         self.core.applet.popup_container(body).into()
     }
@@ -819,10 +829,27 @@ fn status_line(message: String) -> Element<'static, Message> {
     text::caption(message).into()
 }
 
+/// A settings row whose control is too wide to sit beside its label.
+///
+/// `settings::item` pushes its control hard right with a `Fill` spacer and
+/// leaves it at its natural size, so anything long (account names, IPv6
+/// addresses, device lists) overflowed the popup while anything short (an exit
+/// node list containing only "None") collapsed to a stub. Stacking the label
+/// above a full-width control gives every one of them the same footprint.
+fn stacked_item<'a>(
+    label: String,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    column![text::body(label), control.into()]
+        .spacing(spacing().space_xxs)
+        .width(Length::Fill)
+        .into()
+}
+
 /// A read-only value with a copy button, used for the IPv4/IPv6 rows.
 fn copyable_value(value: &str) -> Element<'static, Message> {
     row![
-        text::body(value.to_string()),
+        text::body(value.to_string()).width(Length::Fill),
         button::icon(icon::from_name("edit-copy-symbolic"))
             .on_press(Message::CopyToClipboard(value.to_string()))
             .tooltip(fl!("copy-tooltip")),
@@ -906,19 +933,25 @@ impl Window {
                 fl!("status-connection"),
                 text::body(conn_status),
             ))
-            .add(settings::item(
+            .add(stacked_item(
                 fl!("status-account"),
-                dropdown(&self.acct_names, sel_acct_idx, Message::SwitchAccount),
+                dropdown(&self.acct_names, sel_acct_idx, Message::SwitchAccount)
+                    .width(Length::Fill),
             ))
-            .add(settings::item(
-                fl!("status-new-login"),
-                button::standard(fl!("status-new-login")).on_press(Message::LoginNewAccount),
-            ))
-            .add(settings::item(
+            // Standalone button: giving it a settings::item label repeated the
+            // word "New login" on both sides of the row.
+            .add(
+                button::standard(fl!("status-new-login"))
+                    .width(Length::Fill)
+                    .on_press(Message::LoginNewAccount),
+            )
+            // Stacked because an IPv6 address plus a copy button does not fit
+            // beside its label at the applet width.
+            .add(stacked_item(
                 fl!("status-ipv4"),
                 copyable_value(&state.ip_v4),
             ))
-            .add(settings::item(
+            .add(stacked_item(
                 fl!("status-ipv6"),
                 copyable_value(&state.ip_v6),
             ));
@@ -948,13 +981,14 @@ impl Window {
                     state.dns_suffix.clone()
                 }),
             ))
-            .add(settings::item(
+            .add(stacked_item(
                 fl!("status-exit-node"),
                 dropdown(
                     self.exit_node_names.as_slice(),
                     self.sel_exit_node_idx,
                     Message::ExitNodeSelected,
-                ),
+                )
+                .width(Length::Fill),
             ))
             .add(settings::item(
                 fl!("status-advertise-exit"),
@@ -998,13 +1032,14 @@ impl Window {
 
         let mut send = settings::section()
             .title(fl!("taildrop-send-title"))
-            .add(settings::item(
+            .add(stacked_item(
                 fl!("taildrop-send-to"),
                 dropdown(
                     &self.state.device_names,
                     self.selected_device_idx,
                     Message::DeviceSelected,
-                ),
+                )
+                .width(Length::Fill),
             ));
 
         if !self.send_files.is_empty() {
@@ -1206,12 +1241,18 @@ impl Window {
                 fl!("settings-notify-device"),
                 toggler(prefs.notify_on_new_device).on_toggle(Message::SetNotifyDevice),
             ))
-            // The path is shown on the button itself. It was previously a
-            // Length::Fill text inside a row pinned to 1024px, which laid it
-            // out past the popup edge and left the row showing only "Change…".
-            .add(settings::item(
+            // Stacked: the path and a "Change…" button do not fit beside the
+            // label. Before the UI pass this was a Length::Fill text inside a
+            // row pinned to 1024px, so it laid out past the popup edge and the
+            // row showed only the button.
+            .add(stacked_item(
                 fl!("settings-download-dir"),
-                button::text(abbreviate_home(&download_dir)).on_press(Message::ChooseDownloadDir),
+                row![
+                    text::caption(abbreviate_home(&download_dir)).width(Length::Fill),
+                    button::standard(fl!("settings-change")).on_press(Message::ChooseDownloadDir),
+                ]
+                .spacing(spacing().space_xs)
+                .align_y(Alignment::Center),
             ));
 
         Self::tab_sections(vec![behaviour.into()])

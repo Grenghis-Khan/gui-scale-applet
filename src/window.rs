@@ -2,8 +2,9 @@ use crate::{
     config::{APP_ID, AppPreferences, CONFIG_VERS, load_preferences, update_config},
     fl,
     logic::{
-        PingResult, TailscaleState, clear_status, copy_to_clipboard, default_download_dir,
-        fetch_state, format_bytes, login_new_account, ping_device, receive_files, send_files,
+        DeviceInfo, PingResult, TailscaleState, clear_status, copy_to_clipboard,
+        default_download_dir, fetch_state, format_bytes, login_new_account, ping_device,
+        receive_files, send_files,
         set_advertise_exit_node, set_advertised_routes, set_connected, set_exit_node,
         set_exit_node_allow_lan, set_magic_dns, set_routes, set_ssh, switch_account,
     },
@@ -13,6 +14,7 @@ use crate::{
 use cosmic::{
     Action, Element, Task,
     app::Core,
+    applet::{menu_button, padded_control},
     cosmic_config::Config,
     dialog::file_chooser::{self, FileFilter},
     iced::{
@@ -23,18 +25,18 @@ use cosmic::{
         window::Id,
     },
     task,
-    widget::{
-        button, container, dropdown, icon, list_column, scrollable, settings, text, text_input,
-        toggler,
-    },
+    widget::{button, dropdown, icon, scrollable, settings, text, text_input, toggler},
 };
 use std::{fmt::Debug, time::Duration};
 use url::Url;
 
-const POPUP_MAX_WIDTH: f32 = 1440.0;
-const POPUP_MIN_WIDTH: f32 = 480.0;
+/// Popup width. `applet::popup_container` autosizes its content to the standard
+/// applet width, so the positioner is capped to the same value rather than
+/// fighting it — previously the positioner asked for 480–1440 while the
+/// container clamped content to 360, and individual tabs set their own widths
+/// on top of that, so every tab rendered at a different size.
+const POPUP_WIDTH: f32 = 360.0;
 const POPUP_MAX_HEIGHT: f32 = 720.0;
-const POPUP_MIN_HEIGHT: f32 = 640.0;
 const STATUS_CLEAR_TIME: u64 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,11 +244,7 @@ impl cosmic::Application for Window {
                         None,
                     );
 
-                    popup_settings.positioner.size_limits = Limits::NONE
-                        .max_width(POPUP_MAX_WIDTH)
-                        .min_width(POPUP_MIN_WIDTH)
-                        .min_height(POPUP_MIN_HEIGHT)
-                        .max_height(POPUP_MAX_HEIGHT);
+                    popup_settings.positioner.size_limits = popup_size_limits();
 
                     get_popup(popup_settings)
                 };
@@ -739,18 +737,37 @@ impl cosmic::Application for Window {
 
     // Libcosmic's applet view_window function
     fn view_window(&self, _id: Id) -> Element<'_, Self::Message> {
-        let tab_bar = row![
-            tab_button("network-vpn-symbolic", Tab::Status, self.active_tab),
-            tab_button("send-to-symbolic", Tab::TailDrop, self.active_tab),
-            tab_button("computer-symbolic", Tab::Devices, self.active_tab),
-            tab_button(
-                "preferences-system-symbolic",
-                Tab::Settings,
-                self.active_tab
-            ),
-        ]
-        .spacing(4)
-        .padding(4);
+        let space = spacing();
+
+        let tab_bar = padded_control(
+            row![
+                tab_button(
+                    "network-vpn-symbolic",
+                    fl!("tab-status"),
+                    Tab::Status,
+                    self.active_tab
+                ),
+                tab_button(
+                    "send-to-symbolic",
+                    fl!("tab-taildrop"),
+                    Tab::TailDrop,
+                    self.active_tab
+                ),
+                tab_button(
+                    "computer-symbolic",
+                    fl!("tab-devices"),
+                    Tab::Devices,
+                    self.active_tab
+                ),
+                tab_button(
+                    "preferences-system-symbolic",
+                    fl!("tab-settings"),
+                    Tab::Settings,
+                    self.active_tab
+                ),
+            ]
+            .spacing(space.space_xxs),
+        );
 
         let content: Element<'_, Message> = match self.active_tab {
             Tab::Status => self.view_status_tab(),
@@ -759,28 +776,85 @@ impl cosmic::Application for Window {
             Tab::Settings => self.view_settings_tab(),
         };
 
-        let body = column![tab_bar, scrollable(content)].spacing(4);
+        let body = column![
+            tab_bar,
+            scrollable(padded_control(content).width(Length::Fill))
+        ]
+        .spacing(space.space_xxs);
+
         self.core.applet.popup_container(body).into()
     }
 }
 
+/// Popup bounds. Width is pinned to the value `applet::popup_container`
+/// autosizes to, so the positioner and the container agree.
+fn popup_size_limits() -> Limits {
+    Limits::NONE
+        .min_width(1.0)
+        .min_height(1.0)
+        .max_width(POPUP_WIDTH)
+        .max_height(POPUP_MAX_HEIGHT)
+}
+
+/// Spacing tokens from the active COSMIC theme, so padding and gaps track the
+/// system scale instead of the hardcoded 2/3/4/5/6/8/10/16 values this file
+/// used to mix.
+fn spacing() -> cosmic::cosmic_theme::Spacing {
+    cosmic::theme::active().cosmic().spacing
+}
+
+/// A key/value line inside an expanded device. Uses the caption scale so the
+/// detail block reads as secondary to the device name above it.
 fn detail_row(label: String, value: String) -> Element<'static, Message> {
     row![
-        text(label).size(11).width(Length::Fixed(80.0)),
-        text(value).size(11),
+        text::caption(label).width(Length::Fixed(88.0)),
+        text::caption(value).width(Length::Fill),
     ]
-    .spacing(8)
+    .spacing(spacing().space_xxs)
     .into()
 }
 
-fn tab_button(icon_name: &'static str, tab: Tab, active: Tab) -> Element<'static, Message> {
+/// A single line of secondary status text (queued files, ping results, errors).
+fn status_line(message: String) -> Element<'static, Message> {
+    text::caption(message).into()
+}
+
+/// A read-only value with a copy button, used for the IPv4/IPv6 rows.
+fn copyable_value(value: &str) -> Element<'static, Message> {
+    row![
+        text::body(value.to_string()),
+        button::icon(icon::from_name("edit-copy-symbolic"))
+            .on_press(Message::CopyToClipboard(value.to_string()))
+            .tooltip(fl!("copy-tooltip")),
+    ]
+    .spacing(spacing().space_xxs)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn tab_button(
+    icon_name: &'static str,
+    tooltip: String,
+    tab: Tab,
+    active: Tab,
+) -> Element<'static, Message> {
     let btn = button::icon(icon::from_name(icon_name)).on_press(Message::TabSelected(tab));
     let btn = if tab == active {
         btn.class(cosmic::theme::Button::Suggested)
     } else {
         btn
     };
-    btn.into()
+    btn.tooltip(tooltip).into()
+}
+
+/// Replace the home prefix with `~` so long download paths fit the popup width.
+fn abbreviate_home(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
+            format!("~{}", &path[home.len()..])
+        }
+        _ => path.to_string(),
+    }
 }
 
 impl Window {
@@ -794,16 +868,25 @@ impl Window {
             None,
             None,
         );
-        popup_settings.positioner.size_limits = Limits::NONE
-            .max_width(POPUP_MAX_WIDTH)
-            .min_width(POPUP_MIN_WIDTH)
-            .max_height(POPUP_MAX_HEIGHT)
-            .min_height(POPUP_MIN_HEIGHT);
+        popup_settings.positioner.size_limits = popup_size_limits();
         get_popup(popup_settings)
+    }
+    /// Stack the sections of a tab with consistent gaps.
+    ///
+    /// Every tab returns sections built with `settings::section()`, which
+    /// renders a heading above a card. Routing all four tabs through this one
+    /// function is what keeps their width, padding and background identical.
+    fn tab_sections(sections: Vec<Element<'_, Message>>) -> Element<'_, Message> {
+        let mut stacked = column![].spacing(spacing().space_s).width(Length::Fill);
+        for section in sections {
+            stacked = stacked.push(section);
+        }
+        stacked.into()
     }
 
     fn view_status_tab(&self) -> Element<'_, Message> {
         let state = &self.state;
+        let space = spacing();
         let sel_acct_idx = state.accounts.iter().position(|acct| acct.is_current);
 
         let conn_status = if state.connected {
@@ -812,299 +895,282 @@ impl Window {
             fl!("status-disconnected")
         };
 
-        let status_elements = list_column()
-            .list_item_padding(5)
+        // Connection: who you are, and whether you are on the tailnet.
+        let connection = settings::section()
+            .title(fl!("status-section-connection"))
+            .add(settings::item(
+                fl!("status-connect-toggle"),
+                toggler(state.connected).on_toggle(Message::ConnectDisconnect),
+            ))
+            .add(settings::item(
+                fl!("status-connection"),
+                text::body(conn_status),
+            ))
             .add(settings::item(
                 fl!("status-account"),
-                column![
-                    container(
-                        button::standard(fl!("status-new-login"))
-                            .on_press(Message::LoginNewAccount)
-                    ),
-                    dropdown(&self.acct_names, sel_acct_idx, Message::SwitchAccount),
-                ]
-                .spacing(8)
-                .align_x(Alignment::End),
+                dropdown(&self.acct_names, sel_acct_idx, Message::SwitchAccount),
+            ))
+            .add(settings::item(
+                fl!("status-new-login"),
+                button::standard(fl!("status-new-login")).on_press(Message::LoginNewAccount),
             ))
             .add(settings::item(
                 fl!("status-ipv4"),
-                row![
-                    text(&state.ip_v4),
-                    button::icon(icon::from_name("edit-copy-symbolic"))
-                        .on_press(Message::CopyToClipboard(state.ip_v4.clone()))
-                        .tooltip(fl!("copy-tooltip")),
-                ]
-                .spacing(8)
-                .align_y(Alignment::End),
+                copyable_value(&state.ip_v4),
             ))
             .add(settings::item(
                 fl!("status-ipv6"),
-                row![
-                    text(&state.ip_v6),
-                    button::icon(icon::from_name("edit-copy-symbolic"))
-                        .on_press(Message::CopyToClipboard(state.ip_v6.clone()))
-                        .tooltip(fl!("copy-tooltip")),
-                ]
-                .spacing(8)
-                .align_y(Alignment::End),
-            ))
-            .add(settings::item(fl!("status-connection"), text(conn_status)))
+                copyable_value(&state.ip_v6),
+            ));
+
+        // Network: tailnet-wide toggles. Exit-node selection lives here as a
+        // single dropdown; it used to be a per-device button on the Devices
+        // tab while this list of names sat unused.
+        let network = settings::section()
+            .title(fl!("status-section-network"))
             .add(settings::item(
                 fl!("status-enable-ssh"),
-                container(toggler(state.ssh_enabled).on_toggle(Message::EnableSSH))
-                    .align_x(Alignment::End),
+                toggler(state.ssh_enabled).on_toggle(Message::EnableSSH),
             ))
             .add(settings::item(
                 fl!("status-accept-routes"),
-                container(toggler(state.accept_routes).on_toggle(Message::AcceptRoutes))
-                    .align_x(Alignment::End),
+                toggler(state.accept_routes).on_toggle(Message::AcceptRoutes),
             ))
             .add(settings::item(
                 fl!("status-magic-dns"),
-                container(toggler(state.magic_dns).on_toggle(Message::ToggleMagicDns))
-                    .align_x(Alignment::End),
+                toggler(state.magic_dns).on_toggle(Message::ToggleMagicDns),
             ))
             .add(settings::item(
                 fl!("status-magic-dns-suffix"),
-                container(text(if state.dns_suffix.is_empty() {
+                text::body(if state.dns_suffix.is_empty() {
                     "—".to_string()
                 } else {
                     state.dns_suffix.clone()
-                }))
-                .align_x(Alignment::End),
+                }),
+            ))
+            .add(settings::item(
+                fl!("status-exit-node"),
+                dropdown(
+                    self.exit_node_names.as_slice(),
+                    self.sel_exit_node_idx,
+                    Message::ExitNodeSelected,
+                ),
             ))
             .add(settings::item(
                 fl!("status-advertise-exit"),
-                container(toggler(state.is_exit_node).on_toggle(Message::UpdateIsExitNode))
-                    .align_x(Alignment::End),
+                toggler(state.is_exit_node).on_toggle(Message::UpdateIsExitNode),
             ))
             .add(settings::item(
                 fl!("status-allow-lan-access"),
-                container(
-                    toggler(state.exit_node_allow_lan).on_toggle(Message::AllowExitNodeLanAccess),
-                )
-                .align_x(Alignment::End),
-            ))
-            .add(settings::item(
-                fl!("status-connect-toggle"),
-                container(toggler(state.connected).on_toggle(Message::ConnectDisconnect))
-                    .align_x(Alignment::End),
+                toggler(state.exit_node_allow_lan).on_toggle(Message::AllowExitNodeLanAccess),
             ));
 
-        // Subnet routes section
-        let mut subnets_section = column![text(fl!("subnets-title")).size(14)]
-            .spacing(4)
-            .padding(4);
+        // Subnets: previously rendered outside the card, on a bare background.
+        let mut subnets = settings::section().title(fl!("subnets-title"));
 
         if state.advertised_routes.is_empty() {
-            subnets_section = subnets_section.push(text(fl!("subnets-no-routes")).size(12));
+            subnets = subnets.add(status_line(fl!("subnets-no-routes")));
         } else {
             for (idx, route) in state.advertised_routes.iter().enumerate() {
-                subnets_section = subnets_section.push(
-                    row![
-                        text(route).width(Length::Fill),
-                        button::destructive(fl!("subnets-remove"))
-                            .on_press(Message::RemoveSubnet(idx))
-                            .width(Length::Shrink),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                );
+                subnets = subnets.add(settings::item(
+                    route.clone(),
+                    button::destructive(fl!("subnets-remove")).on_press(Message::RemoveSubnet(idx)),
+                ));
             }
         }
 
-        subnets_section = subnets_section.push(
+        subnets = subnets.add(
             row![
                 text_input(fl!("subnets-cidr-placeholder"), &self.subnet_input)
                     .on_input(Message::SubnetInput)
-                    .width(250),
-                button::suggested(fl!("subnets-add"))
-                    .on_press(Message::AddSubnet)
-                    .width(Length::Shrink),
+                    .width(Length::Fill),
+                button::suggested(fl!("subnets-add")).on_press(Message::AddSubnet),
             ]
-            .spacing(8)
+            .spacing(space.space_xs)
             .align_y(Alignment::Center),
         );
 
-        Element::from(
-            column![
-                Element::from(status_elements),
-                Element::from(subnets_section)
-            ]
-            .width(1024)
-            .spacing(8),
-        )
+        Self::tab_sections(vec![connection.into(), network.into(), subnets.into()])
     }
 
     fn view_taildrop_tab(&self) -> Element<'_, Message> {
-        // --- Send section ---
-        let send_header = text(fl!("taildrop-send-title")).size(14);
+        let space = spacing();
 
-        let device_picker = row![
-            text(fl!("taildrop-send-to")).width(Length::Shrink),
-            dropdown(
-                &self.state.device_names,
-                self.selected_device_idx,
-                Message::DeviceSelected,
-            ),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        let mut send_section = column![send_header, device_picker].spacing(6).padding(4);
+        let mut send = settings::section()
+            .title(fl!("taildrop-send-title"))
+            .add(settings::item(
+                fl!("taildrop-send-to"),
+                dropdown(
+                    &self.state.device_names,
+                    self.selected_device_idx,
+                    Message::DeviceSelected,
+                ),
+            ));
 
         if !self.send_files.is_empty() {
-            let mut files_col = column![text(fl!("taildrop-files-queued")).size(12)].spacing(2);
+            let mut queued = column![text::caption(fl!("taildrop-files-queued"))]
+                .spacing(space.space_xxxs)
+                .width(Length::Fill);
             for path in &self.send_files {
-                files_col = files_col.push(text(path.clone()).size(11));
+                queued = queued.push(text::caption(abbreviate_home(path)));
             }
-            send_section = send_section.push(files_col);
+            send = send.add(queued);
         }
 
-        let send_buttons = row![
-            button::standard(fl!("taildrop-choose-files")).on_press(Message::ChooseFiles),
-            button::suggested(fl!("taildrop-send")).on_press(Message::SendFiles),
-        ]
-        .spacing(8);
-        send_section = send_section.push(send_buttons);
+        send = send.add(
+            row![
+                button::standard(fl!("taildrop-choose-files")).on_press(Message::ChooseFiles),
+                button::suggested(fl!("taildrop-send")).on_press(Message::SendFiles),
+            ]
+            .spacing(space.space_xs),
+        );
 
         if !self.send_file_status.is_empty() {
-            send_section = send_section.push(text(self.send_file_status.clone()).size(11));
+            send = send.add(status_line(self.send_file_status.clone()));
         }
 
-        // --- Receive section ---
-        let recv_header = text(fl!("taildrop-receive-title")).size(14);
-        let mut recv_section = column![recv_header].spacing(6).padding(4);
+        let mut receive = settings::section().title(fl!("taildrop-receive-title"));
 
         if self.state.waiting_files.is_empty() {
-            recv_section = recv_section.push(text(fl!("taildrop-no-incoming")).size(12));
+            receive = receive.add(status_line(fl!("taildrop-no-incoming")));
         } else {
-            for f in &self.state.waiting_files {
-                let line = format!("{} ({})", f.name, format_bytes(f.size));
-                recv_section = recv_section.push(text(line).size(11));
+            for file in &self.state.waiting_files {
+                receive = receive.add(settings::item(
+                    file.name.clone(),
+                    text::caption(format_bytes(file.size)),
+                ));
             }
-            recv_section = recv_section
-                .push(button::suggested(fl!("taildrop-receive")).on_press(Message::RecieveFiles));
+            receive = receive
+                .add(button::suggested(fl!("taildrop-receive")).on_press(Message::RecieveFiles));
         }
 
         if !self.receive_file_status.is_empty() {
-            recv_section = recv_section.push(text(self.receive_file_status.clone()).size(11));
+            receive = receive.add(status_line(self.receive_file_status.clone()));
         }
 
-        column![send_section, recv_section]
-            .spacing(10)
-            .padding(4)
-            .into()
+        Self::tab_sections(vec![send.into(), receive.into()])
     }
 
     fn view_devices_tab(&self) -> Element<'_, Message> {
-        let header = text(fl!("devices-title")).size(14);
-        let mut col = column![header].spacing(4).padding(4);
+        let space = spacing();
+        let mut peers = settings::section().title(fl!("devices-title"));
 
         if self.state.devices.is_empty() {
-            col = col.push(text(fl!("devices-none")).size(12));
-            return col.into();
+            return Self::tab_sections(vec![peers.add(status_line(fl!("devices-none"))).into()]);
         }
 
         for (idx, dev) in self.state.devices.iter().enumerate() {
             let expanded = self.selected_device_detail_idx == Some(idx);
-            let dot = if dev.online { "● " } else { "○ " };
-            let label = if dev.is_self {
-                format!("{dot}{} ({})", dev.name, fl!("devices-self"))
+
+            // Online state is an icon rather than the ●/○ glyphs the list used
+            // before, which read as radio buttons against a row that is really
+            // a disclosure toggle.
+            let dot = icon::from_name(if dev.online {
+                "user-available-symbolic"
             } else {
-                format!("{dot}{}", dev.name)
+                "user-offline-symbolic"
+            })
+            .size(12);
+
+            let name = if dev.is_self {
+                format!("{} ({})", dev.name, fl!("devices-self"))
+            } else {
+                dev.name.clone()
             };
 
-            let header_btn = button::text(label)
-                .on_press(Message::SelectDeviceDetail(idx))
-                .width(Length::Fill);
-            col = col.push(header_btn);
+            let chevron = icon::from_name(if expanded {
+                "go-up-symbolic"
+            } else {
+                "go-down-symbolic"
+            })
+            .size(12);
+
+            peers = peers.add(
+                menu_button(
+                    row![dot, text::body(name).width(Length::Fill), chevron]
+                        .spacing(space.space_xs)
+                        .align_y(Alignment::Center),
+                )
+                .on_press(Message::SelectDeviceDetail(idx)),
+            );
 
             if expanded {
-                let mut detail = column![].spacing(3).padding([0, 0, 4, 16]);
-
-                if let Some(ipv4) = dev.tailscale_ips.first() {
-                    detail = detail.push(detail_row(fl!("status-ipv4"), ipv4.clone()));
-                }
-                if let Some(ipv6) = dev.tailscale_ips.get(1) {
-                    detail = detail.push(detail_row(fl!("status-ipv6"), ipv6.clone()));
-                }
-                if !dev.os.is_empty() {
-                    detail = detail.push(detail_row(fl!("devices-os"), dev.os.clone()));
-                }
-                if !dev.dns_name.is_empty() {
-                    detail = detail.push(detail_row(fl!("devices-dns"), dev.dns_name.clone()));
-                }
-                if !dev.relay.is_empty() {
-                    detail = detail.push(detail_row(fl!("devices-relay"), dev.relay.clone()));
-                }
-                if !dev.tags.is_empty() {
-                    detail = detail.push(detail_row(fl!("devices-tags"), dev.tags.join(", ")));
-                }
-                detail = detail.push(detail_row(fl!("devices-rx"), format_bytes(dev.rx_bytes)));
-                detail = detail.push(detail_row(fl!("devices-tx"), format_bytes(dev.tx_bytes)));
-                if !dev.online && !dev.last_seen.is_empty() {
-                    detail =
-                        detail.push(detail_row(fl!("devices-last-seen"), dev.last_seen.clone()));
-                }
-
-                let mut actions = row![].spacing(8);
-                if !dev.is_self {
-                    if let Some(ip) = dev.tailscale_ips.first() {
-                        actions = actions.push(
-                            button::standard(fl!("devices-ping"))
-                                .on_press(Message::PingDevice(ip.clone())),
-                        );
-                    }
-                }
-                if let Some(ip) = dev.tailscale_ips.first() {
-                    actions = actions.push(
-                        button::standard(fl!("devices-copy-ip"))
-                            .on_press(Message::CopyToClipboard(ip.clone())),
-                    );
-                }
-                if dev.exit_node_option && !dev.is_self {
-                    let label = if dev.is_exit_node {
-                        fl!("devices-exit-current")
-                    } else {
-                        fl!("devices-use-as-exit")
-                    };
-                    let target_idx = self
-                        .exit_node_names
-                        .iter()
-                        .position(|n| n == &dev.name)
-                        .unwrap_or(0);
-                    actions = actions.push(
-                        button::standard(label).on_press(Message::ExitNodeSelected(target_idx)),
-                    );
-                }
-                detail = detail.push(actions);
-
-                if self.ping_in_progress {
-                    detail = detail.push(text(fl!("devices-pinging")).size(11));
-                } else if let Some(ref pr) = self.ping_result {
-                    let line = if !pr.err.is_empty() {
-                        format!("{}: {}", fl!("devices-ping-error"), pr.err)
-                    } else {
-                        format!(
-                            "{}: {:.1} ms ({})",
-                            fl!("devices-ping-result"),
-                            pr.latency_seconds * 1000.0,
-                            if pr.is_direct {
-                                fl!("devices-direct")
-                            } else {
-                                fl!("devices-relayed")
-                            }
-                        )
-                    };
-                    detail = detail.push(text(line).size(11));
-                }
-
-                col = col.push(detail);
+                peers = peers.add(self.device_detail(dev));
             }
         }
 
-        col.into()
+        Self::tab_sections(vec![peers.into()])
+    }
+
+    /// The expanded body under a device row.
+    fn device_detail(&self, dev: &DeviceInfo) -> Element<'_, Message> {
+        let space = spacing();
+        let mut detail = column![]
+            .spacing(space.space_xxxs)
+            .padding([0, 0, space.space_xxs, space.space_m])
+            .width(Length::Fill);
+
+        if let Some(ipv4) = dev.tailscale_ips.first() {
+            detail = detail.push(detail_row(fl!("status-ipv4"), ipv4.clone()));
+        }
+        if let Some(ipv6) = dev.tailscale_ips.get(1) {
+            detail = detail.push(detail_row(fl!("status-ipv6"), ipv6.clone()));
+        }
+        if !dev.os.is_empty() {
+            detail = detail.push(detail_row(fl!("devices-os"), dev.os.clone()));
+        }
+        if !dev.dns_name.is_empty() {
+            detail = detail.push(detail_row(fl!("devices-dns"), dev.dns_name.clone()));
+        }
+        if !dev.relay.is_empty() {
+            detail = detail.push(detail_row(fl!("devices-relay"), dev.relay.clone()));
+        }
+        if !dev.tags.is_empty() {
+            detail = detail.push(detail_row(fl!("devices-tags"), dev.tags.join(", ")));
+        }
+        detail = detail.push(detail_row(fl!("devices-rx"), format_bytes(dev.rx_bytes)));
+        detail = detail.push(detail_row(fl!("devices-tx"), format_bytes(dev.tx_bytes)));
+        if !dev.online && !dev.last_seen.is_empty() {
+            detail = detail.push(detail_row(fl!("devices-last-seen"), dev.last_seen.clone()));
+        }
+
+        // No exit-node button here: that is a single dropdown on the Status tab
+        // now, so one setting has one control.
+        let mut actions = row![].spacing(space.space_xs);
+        if let Some(ip) = dev.tailscale_ips.first() {
+            if !dev.is_self {
+                actions = actions.push(
+                    button::standard(fl!("devices-ping")).on_press(Message::PingDevice(ip.clone())),
+                );
+            }
+            actions = actions.push(
+                button::standard(fl!("devices-copy-ip"))
+                    .on_press(Message::CopyToClipboard(ip.clone())),
+            );
+        }
+        detail = detail.push(actions);
+
+        if self.ping_in_progress {
+            detail = detail.push(status_line(fl!("devices-pinging")));
+        } else if let Some(ref result) = self.ping_result {
+            let line = if result.err.is_empty() {
+                format!(
+                    "{}: {:.1} ms ({})",
+                    fl!("devices-ping-result"),
+                    result.latency_seconds * 1000.0,
+                    if result.is_direct {
+                        fl!("devices-direct")
+                    } else {
+                        fl!("devices-relayed")
+                    }
+                )
+            } else {
+                format!("{}: {}", fl!("devices-ping-error"), result.err)
+            };
+            detail = detail.push(status_line(line));
+        }
+
+        detail.into()
     }
 
     fn view_settings_tab(&self) -> Element<'_, Message> {
@@ -1114,8 +1180,8 @@ impl Window {
             .clone()
             .unwrap_or_else(default_download_dir);
 
-        let elements = list_column()
-            .list_item_padding(5)
+        let behaviour = settings::section()
+            .title(fl!("tab-settings"))
             .add(settings::item(
                 fl!("settings-auto-connect"),
                 toggler(prefs.auto_connect).on_toggle(Message::SetAutoConnect),
@@ -1140,25 +1206,14 @@ impl Window {
                 fl!("settings-notify-device"),
                 toggler(prefs.notify_on_new_device).on_toggle(Message::SetNotifyDevice),
             ))
+            // The path is shown on the button itself. It was previously a
+            // Length::Fill text inside a row pinned to 1024px, which laid it
+            // out past the popup edge and left the row showing only "Change…".
             .add(settings::item(
                 fl!("settings-download-dir"),
-                row![column![
-                    text(download_dir)
-                        .width(Length::Fill)
-                        .align_x(Alignment::End),
-                    container(
-                        button::standard(fl!("settings-change"))
-                            .on_press(Message::ChooseDownloadDir)
-                    )
-                    .width(Length::Fill)
-                    .padding(4)
-                    .align_x(Alignment::End)
-                ]]
-                .spacing(8)
-                .width(1024.0)
-                .align_y(Alignment::Center),
+                button::text(abbreviate_home(&download_dir)).on_press(Message::ChooseDownloadDir),
             ));
 
-        column![elements].padding(4).into()
+        Self::tab_sections(vec![behaviour.into()])
     }
 }

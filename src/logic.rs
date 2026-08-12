@@ -1,11 +1,5 @@
 use crate::tailscale_api::{PeerStatus, TailscaleClient, TsResult};
-use std::{
-    env,
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{env, path::Path, time::Duration};
 
 // Re-export the error types so window.rs can use them.
 pub use crate::tailscale_api::{PingResult, TailscaleError, WaitingFile};
@@ -384,25 +378,6 @@ pub async fn receive_files(
     }
 
     Ok(received)
-}
-
-pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
-    let mut child = Command::new("wl-copy")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("Failed to run wl-copy: {err}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|err| format!("Failed to write to clipboard: {err}"))?;
-    }
-
-    child
-        .wait()
-        .map_err(|err| format!("wl-copy failed: {err}"))?;
-
-    Ok(())
 }
 
 // Non-blocking sleep for status clearing.

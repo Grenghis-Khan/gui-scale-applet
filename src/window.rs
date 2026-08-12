@@ -2,10 +2,10 @@ use crate::{
     config::{APP_ID, AppPreferences, CONFIG_VERS, load_preferences, update_config},
     fl,
     logic::{
-        PingResult, TailscaleState, clear_status, copy_to_clipboard, default_download_dir,
-        fetch_state, format_bytes, login_new_account, ping_device, receive_files, send_files,
-        set_advertise_exit_node, set_advertised_routes, set_connected, set_exit_node,
-        set_exit_node_allow_lan, set_magic_dns, set_routes, set_ssh, switch_account,
+        PingResult, TailscaleState, clear_status, default_download_dir, fetch_state, format_bytes,
+        login_new_account, ping_device, receive_files, send_files, set_advertise_exit_node,
+        set_advertised_routes, set_connected, set_exit_node, set_exit_node_allow_lan,
+        set_magic_dns, set_routes, set_ssh, switch_account,
     },
     notifications::*,
     tailscale_api::TailscaleClient,
@@ -631,7 +631,9 @@ impl cosmic::Application for Window {
                 self.ping_result = result.ok();
             }
             Message::CopyToClipboard(val) => {
-                let _ = copy_to_clipboard(&val);
+                // Use the compositor's clipboard via the toolkit rather than shelling
+                // out to `wl-copy`, which isn't available inside the Flatpak sandbox.
+                tasks.push(iced::clipboard::write(val));
             }
             Message::SubnetInput(val) => {
                 self.subnet_input = val;

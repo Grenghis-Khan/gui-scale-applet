@@ -19,7 +19,7 @@ use cosmic::{
     dialog::file_chooser::{self, FileFilter},
     iced::{
         self, Alignment, Length, Limits, Padding, Subscription,
-        core::window,
+        core::{text::Wrapping, window},
         platform_specific::shell::commands::popup::{destroy_popup, get_popup},
         widget::{column, row},
         window::Id,
@@ -820,8 +820,12 @@ const DETAIL_LABEL_WIDTH: f32 = 76.0;
 /// detail block reads as secondary to the device name above it.
 fn detail_row(label: String, value: String) -> Element<'static, Message> {
     row![
-        text::caption(label).width(Length::Fixed(DETAIL_LABEL_WIDTH)),
-        text::caption(value).width(Length::Fill),
+        text::caption(label)
+            .class(dimmed_text())
+            .width(Length::Fixed(DETAIL_LABEL_WIDTH)),
+        text::caption(value)
+            .width(Length::Fill)
+            .wrapping(Wrapping::WordOrGlyph),
     ]
     .spacing(spacing().space_xxs)
     .into()
@@ -830,17 +834,29 @@ fn detail_row(label: String, value: String) -> Element<'static, Message> {
 /// A detail line whose value can be copied, matching the official Tailscale
 /// client where the MagicDNS name and both addresses are each copyable rather
 /// than only the IPv4.
+///
+/// The value gets its own full-width line under the label. Beside a fixed label
+/// column there is not enough room at the applet width for an IPv6 address or a
+/// MagicDNS name plus a button, and the text painted over the button rather
+/// than shrinking. `Wrapping::WordOrGlyph` is the backstop: an address has no
+/// spaces to break on, so without glyph wrapping an over-long value would
+/// overflow its bounds again rather than wrap.
 fn copyable_detail_row(label: String, value: String) -> Element<'static, Message> {
-    row![
-        text::caption(label).width(Length::Fixed(DETAIL_LABEL_WIDTH)),
-        text::caption(value.clone()).width(Length::Fill),
-        button::icon(icon::from_name("edit-copy-symbolic"))
-            .icon_size(12)
-            .on_press(Message::CopyToClipboard(value))
-            .tooltip(fl!("copy-tooltip")),
+    column![
+        text::caption(label).class(dimmed_text()),
+        row![
+            text::caption(value.clone())
+                .width(Length::Fill)
+                .wrapping(Wrapping::WordOrGlyph),
+            button::icon(icon::from_name("edit-copy-symbolic"))
+                .icon_size(12)
+                .on_press(Message::CopyToClipboard(value))
+                .tooltip(fl!("copy-tooltip")),
+        ]
+        .spacing(spacing().space_xxs)
+        .align_y(Alignment::Center),
     ]
-    .spacing(spacing().space_xxs)
-    .align_y(Alignment::Center)
+    .width(Length::Fill)
     .into()
 }
 

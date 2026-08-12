@@ -52,7 +52,6 @@ devices-ping-result = Ping
 devices-ping-error = Error de Ping
 devices-direct = directa
 devices-relayed = relayed
-devices-copy-ip = Copia IP
 devices-use-as-exit = Uso como nodo de salida
 devices-exit-current = Nodo de salida actual
 

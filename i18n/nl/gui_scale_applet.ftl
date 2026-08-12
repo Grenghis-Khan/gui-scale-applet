@@ -52,7 +52,6 @@ devices-ping-result = Ping
 devices-ping-error = Ping-fout
 devices-direct = rechtstreeks
 devices-relayed = doorgegeven
-devices-copy-ip = IP kopiëren
 devices-use-as-exit = Gebruiken als afslagknooppunt
 devices-exit-current = Huidige exit-node
 

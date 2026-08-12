@@ -813,15 +813,47 @@ fn spacing() -> cosmic::cosmic_theme::Spacing {
     cosmic::theme::active().cosmic().spacing
 }
 
+/// Width of the label column in a device's detail block.
+const DETAIL_LABEL_WIDTH: f32 = 76.0;
+
 /// A key/value line inside an expanded device. Uses the caption scale so the
 /// detail block reads as secondary to the device name above it.
 fn detail_row(label: String, value: String) -> Element<'static, Message> {
     row![
-        text::caption(label).width(Length::Fixed(88.0)),
+        text::caption(label).width(Length::Fixed(DETAIL_LABEL_WIDTH)),
         text::caption(value).width(Length::Fill),
     ]
     .spacing(spacing().space_xxs)
     .into()
+}
+
+/// A detail line whose value can be copied, matching the official Tailscale
+/// client where the MagicDNS name and both addresses are each copyable rather
+/// than only the IPv4.
+fn copyable_detail_row(label: String, value: String) -> Element<'static, Message> {
+    row![
+        text::caption(label).width(Length::Fixed(DETAIL_LABEL_WIDTH)),
+        text::caption(value.clone()).width(Length::Fill),
+        button::icon(icon::from_name("edit-copy-symbolic"))
+            .icon_size(12)
+            .on_press(Message::CopyToClipboard(value))
+            .tooltip(fl!("copy-tooltip")),
+    ]
+    .spacing(spacing().space_xxs)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Muted foreground for offline peers.
+///
+/// The offline glyph alone is a small mark on an already small icon; dimming
+/// the whole row carries the state at a glance and does not depend on picking
+/// it out. Colour is not the only cue — the icon still differs, and offline
+/// peers additionally show a "last seen" line.
+fn dimmed_text() -> cosmic::theme::Text {
+    let mut color = cosmic::iced::Color::from(cosmic::theme::active().cosmic().on_bg_color());
+    color.a *= 0.5;
+    cosmic::theme::Text::Color(color)
 }
 
 /// A single line of secondary status text (queued files, ping results, errors).
@@ -1099,18 +1131,26 @@ impl Window {
 
             // Online state is an icon rather than the ●/○ glyphs the list used
             // before, which read as radio buttons against a row that is really
-            // a disclosure toggle.
+            // a disclosure toggle. At 12px the offline glyph — a small cross on
+            // an already small person icon — was near-invisible, so it is
+            // larger here and paired with a dimmed row.
             let dot = icon::from_name(if dev.online {
                 "user-available-symbolic"
             } else {
                 "user-offline-symbolic"
             })
-            .size(12);
+            .size(16);
 
             let name = if dev.is_self {
                 format!("{} ({})", dev.name, fl!("devices-self"))
             } else {
                 dev.name.clone()
+            };
+
+            let name = if dev.online {
+                text::body(name)
+            } else {
+                text::body(name).class(dimmed_text())
             };
 
             let chevron = icon::from_name(if expanded {
@@ -1122,7 +1162,7 @@ impl Window {
 
             peers = peers.add(
                 menu_button(
-                    row![dot, text::body(name).width(Length::Fill), chevron]
+                    row![dot, name.width(Length::Fill), chevron]
                         .spacing(space.space_xs)
                         .align_y(Alignment::Center),
                 )
@@ -1145,17 +1185,23 @@ impl Window {
             .padding([0, 0, space.space_xxs, space.space_m])
             .width(Length::Fill);
 
+        // MagicDNS name and both addresses are individually copyable, as in the
+        // official client. This replaces the single "Copy IP" action button,
+        // which could only ever copy the IPv4.
         if let Some(ipv4) = dev.tailscale_ips.first() {
-            detail = detail.push(detail_row(fl!("status-ipv4"), ipv4.clone()));
+            detail = detail.push(copyable_detail_row(fl!("status-ipv4"), ipv4.clone()));
         }
         if let Some(ipv6) = dev.tailscale_ips.get(1) {
-            detail = detail.push(detail_row(fl!("status-ipv6"), ipv6.clone()));
+            detail = detail.push(copyable_detail_row(fl!("status-ipv6"), ipv6.clone()));
+        }
+        if !dev.dns_name.is_empty() {
+            detail = detail.push(copyable_detail_row(
+                fl!("devices-dns"),
+                dev.dns_name.clone(),
+            ));
         }
         if !dev.os.is_empty() {
             detail = detail.push(detail_row(fl!("devices-os"), dev.os.clone()));
-        }
-        if !dev.dns_name.is_empty() {
-            detail = detail.push(detail_row(fl!("devices-dns"), dev.dns_name.clone()));
         }
         if !dev.relay.is_empty() {
             detail = detail.push(detail_row(fl!("devices-relay"), dev.relay.clone()));
@@ -1170,20 +1216,19 @@ impl Window {
         }
 
         // No exit-node button here: that is a single dropdown on the Status tab
-        // now, so one setting has one control.
-        let mut actions = row![].spacing(space.space_xs);
-        if let Some(ip) = dev.tailscale_ips.first() {
-            if !dev.is_self {
-                actions = actions.push(
-                    button::standard(fl!("devices-ping")).on_press(Message::PingDevice(ip.clone())),
+        // now, so one setting has one control. No "Copy IP" either — each
+        // address and the MagicDNS name carry their own copy button above.
+        if !dev.is_self {
+            if let Some(ip) = dev.tailscale_ips.first() {
+                detail = detail.push(
+                    row![
+                        button::standard(fl!("devices-ping"))
+                            .on_press(Message::PingDevice(ip.clone()))
+                    ]
+                    .spacing(space.space_xs),
                 );
             }
-            actions = actions.push(
-                button::standard(fl!("devices-copy-ip"))
-                    .on_press(Message::CopyToClipboard(ip.clone())),
-            );
         }
-        detail = detail.push(actions);
 
         if self.ping_in_progress {
             detail = detail.push(status_line(fl!("devices-pinging")));

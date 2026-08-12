@@ -52,7 +52,6 @@ devices-ping-result = Ping
 devices-ping-error = Ping fel
 devices-direct = direkt
 devices-relayed = reläerad
-devices-copy-ip = Copy IP
 devices-use-as-exit = Använd som exit node
 devices-exit-current = Nuvarande exit nod
 

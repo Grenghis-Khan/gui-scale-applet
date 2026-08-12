@@ -46,6 +46,11 @@
     </provides>
     <content_rating type="oars-1.1" />
     <releases>
+        <release version="3.10.2" date="2026-06-09">
+            <description>
+                <p>Dependency updates</p>
+            </description>
+        </release>
         <release version="2.0.0" date="2024-11-03">
             <description>
                 <p>Added exit node capabilities</p>

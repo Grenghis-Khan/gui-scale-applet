@@ -30,7 +30,11 @@ finish-args:
   - --system-talk-name=org.freedesktop.NetworkManager
   #- --talk-name=org.freedesktop.DBus
   - --system-talk-name=com.tailscale.socketserver
-  - --talk-name=org.freedesktop.Flatpak
+  # NOTE: do not add --talk-name=org.freedesktop.Flatpak. It exposes
+  # org.freedesktop.Flatpak.Development.HostCommand, which runs arbitrary
+  # commands on the host outside the sandbox. It was only required when the
+  # applet shelled out to the `tailscale` CLI via `flatpak-spawn --host`; that
+  # was replaced by the LocalAPI Unix socket, so nothing needs it anymore.
   #- --talk-name=org.freedesktop.portal.FileChooser
   - --talk-name=org.freedesktop.Desktop
 modules:

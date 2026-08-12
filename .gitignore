@@ -12,7 +12,10 @@ target/
 .flatpak-builder/
 .flatpak-builder/*
 repo/
-build-dir/
+# Must match `build-dir` in the justfile
+flatpak-build/
+# Local-source manifest used by `just build-local` / `just install-local`
+*.local.yml
 
 # Archives
 *.tar*

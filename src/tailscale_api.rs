@@ -5,6 +5,7 @@ use hyper::{
     client::conn::http1::{SendRequest, handshake},
 };
 use hyper_util::rt::TokioIo;
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -19,6 +20,29 @@ use tokio::net::UnixStream;
 const DEFAULT_SOCKET_PATH: &str = "/var/run/tailscale/tailscaled.sock";
 /// The host header value expected by tailscaled.
 const LOCAL_API_HOST: &str = "local-tailscaled.sock";
+
+/// Characters that must be escaped when interpolating an untrusted string into
+/// a single URL path segment. TailDrop filenames originate from a remote peer,
+/// so without this a name containing `/`, `?` or `#` would silently retarget
+/// the request at a different LocalAPI endpoint.
+const PATH_SEGMENT: &AsciiSet = &CONTROLS
+    .add(b'/')
+    .add(b'?')
+    .add(b'#')
+    .add(b'%')
+    .add(b' ')
+    .add(b'"')
+    .add(b'<')
+    .add(b'>')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}')
+    .add(b'\\');
+
+/// Percent-encode `segment` for safe use as one URL path component.
+fn encode_segment(segment: &str) -> String {
+    utf8_percent_encode(segment, PATH_SEGMENT).to_string()
+}
 
 #[derive(Debug, Clone)]
 pub enum TailscaleError {
@@ -594,7 +618,11 @@ impl TailscaleClient {
 
     /// Send a file via TailDrop (PUT file content).
     pub async fn file_put(&self, peer_id: &str, filename: &str, content: Vec<u8>) -> TsResult<()> {
-        let path = format!("/localapi/v0/file-put/{peer_id}/{filename}");
+        let path = format!(
+            "/localapi/v0/file-put/{}/{}",
+            encode_segment(peer_id),
+            encode_segment(filename)
+        );
 
         let mut sender = self.open_connection().await?;
 
@@ -644,7 +672,10 @@ impl TailscaleClient {
     pub async fn file_get(&self, filename: &str) -> TsResult<Vec<u8>> {
         let mut sender = self.open_connection().await?;
 
-        let uri = format!("http://{LOCAL_API_HOST}/localapi/v0/files/{filename}");
+        let uri = format!(
+            "http://{LOCAL_API_HOST}/localapi/v0/files/{}",
+            encode_segment(filename)
+        );
         let req = Request::builder()
             .method("GET")
             .uri(&uri)
@@ -677,8 +708,12 @@ impl TailscaleClient {
 
     /// Delete a file from the TailDrop inbox (after downloading).
     pub async fn file_delete(&self, filename: &str) -> TsResult<()> {
-        self.request("DELETE", &format!("/localapi/v0/files/{filename}"), None)
-            .await?;
+        self.request(
+            "DELETE",
+            &format!("/localapi/v0/files/{}", encode_segment(filename)),
+            None,
+        )
+        .await?;
 
         Ok(())
     }

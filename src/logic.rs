@@ -1,5 +1,5 @@
 use crate::tailscale_api::{PeerStatus, TailscaleClient, TsResult};
-use std::{env, path::Path, time::Duration};
+use std::{env, ffi::OsStr, path::Path, time::Duration};
 
 // Re-export the error types so window.rs can use them.
 pub use crate::tailscale_api::{PingResult, TailscaleError, WaitingFile};
@@ -340,6 +340,26 @@ pub async fn send_files(
     }
 }
 
+/// Validate an incoming TailDrop filename before it is used as a local path.
+///
+/// The name is chosen by the *sending* peer. tailscaled validates TailDrop base
+/// names before they reach the inbox, but this doesn't depend on an upstream
+/// check it doesn't own. Anything that isn't already a bare filename is
+/// rejected outright rather than silently rewritten, so a traversal attempt
+/// surfaces as an error instead of quietly landing somewhere unexpected.
+fn safe_incoming_name(name: &str) -> Result<&Path, String> {
+    let as_path = Path::new(name);
+    let is_bare = as_path
+        .file_name()
+        .is_some_and(|base| base == OsStr::new(name));
+
+    if is_bare {
+        Ok(as_path)
+    } else {
+        Err(format!("Refused unsafe incoming filename: {name}"))
+    }
+}
+
 /// Receive all waiting files from TailDrop inbox.
 pub async fn receive_files(
     client: &TailscaleClient,
@@ -362,15 +382,17 @@ pub async fn receive_files(
     let mut received = Vec::new();
 
     for file in &waiting {
+        let safe_name = safe_incoming_name(&file.name)?;
+
         let content = client
             .file_get(&file.name)
             .await
             .map_err(|err| format!("Failed to download {}: {err}", file.name))?;
 
-        let dest = format!("{}/{}", download_dir.trim_end_matches('/'), file.name);
+        let dest = Path::new(download_dir).join(safe_name);
         tokio::fs::write(&dest, &content)
             .await
-            .map_err(|err| format!("Failed to write {dest}: {err}"))?;
+            .map_err(|err| format!("Failed to write {}: {err}", dest.display()))?;
 
         // Delete from inbox after successful download
         let _ = client.file_delete(&file.name).await;
@@ -409,5 +431,45 @@ pub fn default_download_dir() -> String {
         format!("{home}/Downloads")
     } else {
         "/tmp".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_ordinary_filenames() {
+        for name in ["notes.txt", "a b.pdf", "..hidden", "file..tar.gz", "résumé"] {
+            assert!(safe_incoming_name(name).is_ok(), "should accept {name}");
+        }
+    }
+
+    #[test]
+    fn rejects_traversal_and_absolute_paths() {
+        for name in [
+            "../.bashrc",
+            "../../.config/autostart/evil.desktop",
+            "/etc/passwd",
+            "sub/dir.txt",
+            "..",
+            ".",
+            "",
+            "foo/",
+        ] {
+            assert!(safe_incoming_name(name).is_err(), "should reject {name:?}");
+        }
+    }
+
+    #[test]
+    fn rejected_names_cannot_escape_the_download_dir() {
+        // The guard is what keeps a hostile name inside `download_dir`; without
+        // it `join` would happily walk out of the directory entirely.
+        assert!(safe_incoming_name("../../.bashrc").is_err());
+        let safe = safe_incoming_name("report.pdf").unwrap();
+        assert_eq!(
+            Path::new("/home/u/Downloads").join(safe).parent(),
+            Some(Path::new("/home/u/Downloads"))
+        );
     }
 }

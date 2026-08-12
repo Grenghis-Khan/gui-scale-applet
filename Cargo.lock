@@ -1988,6 +1988,7 @@ dependencies = [
  "i18n-embed-fl",
  "libcosmic",
  "notify-rust",
+ "percent-encoding",
  "regex",
  "rust-embed",
  "serde",
